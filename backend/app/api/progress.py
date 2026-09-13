@@ -1,0 +1,132 @@
+from collections import defaultdict
+from datetime import datetime, timedelta
+from typing import Any, List
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+
+from app.api.auth import get_current_user
+from app.db.database import get_db
+from ..models import Feedback, InterviewSession, Question, User
+
+router = APIRouter(prefix="/api/progress", tags=["Progress"])
+
+
+@router.get("/summary")
+def progress_summary(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    sessions: List[Any] = (
+        db.query(InterviewSession)
+        .filter(InterviewSession.user_id == current_user.id)
+        .order_by(InterviewSession.created_at.asc())
+        .all()
+    )
+    session_ids = [session.id for session in sessions]
+    feedbacks: List[Any] = (
+        db.query(Feedback)
+        .filter(Feedback.session_id.in_(session_ids))
+        .all()
+        if session_ids
+        else []
+    )
+
+    completed_sessions = [s for s in sessions if s.status == "completed"]
+    scores = [float(s.overall_score) for s in completed_sessions if s.overall_score is not None]
+    average_score = round(sum(scores) / len(scores), 2) if scores else None
+
+    question_count = 0
+    if session_ids:
+        question_count = db.query(Question).filter(Question.session_id.in_(session_ids)).count()
+
+    # Aggregate the three dimensions from real feedback records.
+    skill_totals = defaultdict(list)
+    for item in feedbacks:
+        skill_totals["Technical"].append(float(getattr(item, "technical_score", 0) or 0))
+        skill_totals["Communication"].append(float(getattr(item, "communication_score", 0) or 0))
+        skill_totals["STAR"].append(float(getattr(item, "star_score", 0) or 0))
+
+    skill_progress = [
+        {"name": name, "score": round(sum(values) / len(values), 2)}
+        for name, values in skill_totals.items()
+        if values
+    ]
+
+    # Weekly completed-session scores for the most recent four calendar weeks.
+    now = datetime.utcnow()
+    weekly_scores = []
+    for week_index in range(3, -1, -1):
+        start = now - timedelta(days=(week_index + 1) * 7)
+        end = now - timedelta(days=week_index * 7)
+        values = [
+            float(session.overall_score)
+            for session in completed_sessions
+            if getattr(session, "created_at", None) and start <= session.created_at < end and session.overall_score is not None
+        ]
+        weekly_scores.append({
+            "label": start.strftime("%d %b"),
+            "score": round(sum(values) / len(values), 2) if values else None,
+        })
+
+    recent_activity = [
+        {
+            "session_id": session.id,
+            "title": session.role_title,
+            "date": session.created_at.isoformat() if getattr(session, "created_at", None) else None,
+            "score": session.overall_score,
+            "status": session.status,
+        }
+        for session in reversed(sessions[-10:])
+    ]
+
+    # Streak is based on distinct UTC calendar days with completed interviews.
+    active_days = {s.created_at.date() for s in completed_sessions if getattr(s, "created_at", None)}
+    streak = 0
+    cursor = now.date()
+    while cursor in active_days:
+        streak += 1
+        cursor -= timedelta(days=1)
+
+    return {
+        "overall_score": average_score,
+        "interviews": len(completed_sessions),
+        "questions": question_count,
+        "practice_streak": streak,
+        "weekly_scores": weekly_scores,
+        "skill_progress": skill_progress,
+        "recent_activity": recent_activity,
+    }
+
+
+@router.get("/weak-areas")
+def weak_areas(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    sessions = db.query(InterviewSession.id).filter(InterviewSession.user_id == current_user.id).all()
+    session_ids = [row[0] for row in sessions]
+    if not session_ids:
+        return {"areas": []}
+
+    feedbacks: List[Any] = db.query(Feedback).filter(Feedback.session_id.in_(session_ids)).all()
+    if not feedbacks:
+        return {"areas": []}
+
+    dimensions = {
+        "Technical": [float(getattr(item, "technical_score", 0) or 0) for item in feedbacks],
+        "Communication": [float(getattr(item, "communication_score", 0) or 0) for item in feedbacks],
+        "STAR": [float(getattr(item, "star_score", 0) or 0) for item in feedbacks],
+    }
+
+    areas = []
+    for name, values in dimensions.items():
+        score = round(sum(values) / len(values), 2) if values else 0
+        if score < 75:
+            areas.append({
+                "name": name,
+                "score": score,
+                "status": "Needs Attention",
+            })
+
+    return {"areas": sorted(areas, key=lambda item: item["score"])}
