@@ -8,7 +8,6 @@ import {
     Mic2,
     Code2,
     FileText,
-    BookOpen,
     CircleHelp,
     Target,
     CodeXml,
@@ -19,7 +18,6 @@ import {
     Menu,
     X,
     Bot,
-    Compass,
 } from "lucide-react";
 
 interface AppShellProps {
@@ -64,16 +62,6 @@ const mainItems: NavItem[] = [
 ========================= */
 
 const prepareItems: NavItem[] = [
-    {
-        label: "Explore Hub",
-        href: "/explore",
-        icon: Compass,
-    },
-    {
-        label: "Interview Prep",
-        href: "/interview-prep",
-        icon: BookOpen,
-    },
     {
         label: "Question Bank",
         href: "/question-bank",

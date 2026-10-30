@@ -205,23 +205,33 @@ def evaluate_interview_session(
             answer=answer,
         )
 
-        feedback_record = Feedback(
-            session_id=session.id,
-            question_id=question.id,
-            user_transcript=answer,
-            technical_score=evaluation["technical_score"],
-            communication_score=evaluation["communication_score"],
-            star_score=evaluation["star_score"],
-            strengths=evaluation["strengths"],
-            weaknesses=evaluation["weaknesses"],
-            improved_answer=evaluation["improved_answer"],
+        feedback_record = (
+            db.query(Feedback)
+            .filter(
+                Feedback.session_id == session.id,
+                Feedback.question_id == question.id,
+            )
+            .first()
         )
+        if not feedback_record:
+            feedback_record = Feedback(
+                session_id=session.id,
+                question_id=question.id,
+            )
+            db.add(feedback_record)
 
-        db.add(feedback_record)
+        feedback_record.user_transcript = answer
+        feedback_record.technical_score = evaluation["technical_score"]
+        feedback_record.communication_score = evaluation["communication_score"]
+        feedback_record.star_score = evaluation["star_score"]
+        feedback_record.strengths = evaluation["strengths"]
+        feedback_record.weaknesses = evaluation["weaknesses"]
+        feedback_record.improved_answer = evaluation["improved_answer"]
 
         results.append(
             {
                 "question_id": question.id,
+                "text": question.question_text,
                 "technical_score": evaluation["technical_score"],
                 "communication_score": evaluation["communication_score"],
                 "star_score": evaluation["star_score"],
@@ -238,13 +248,19 @@ def evaluate_interview_session(
             detail="No valid answers were provided for evaluation.",
         )
 
-    sess: Any = session
-    setattr(sess, "overall_score", round(
-        sum(result["overall_score"] for result in results) / len(results),
-        2,
-    ))
+    from app.services.ai_service import generate_final_report
 
+    report = generate_final_report(
+        session_title=session.role_title,
+        category=session.track_type,
+        difficulty=session.difficulty,
+        evaluated_questions=results,
+    )
+
+    sess: Any = session
+    setattr(sess, "overall_score", report["overall_score"])
     setattr(sess, "status", "completed")
+    setattr(sess, "final_report", report)
 
     db.commit()
 
@@ -254,4 +270,5 @@ def evaluate_interview_session(
         "status": session.status,
         "questions_evaluated": len(results),
         "results": results,
+        "report": report,
     }

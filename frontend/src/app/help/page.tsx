@@ -202,23 +202,23 @@ export default function HelpPage() {
                     </h2>
 
                     <p className="mt-2 text-sm leading-6 text-[#CBD5E1]">
-                        Use Interview Prep, Question Bank, and Mock
-                        Interviews to continue practicing.
+                        Use Question Bank and Mock Interviews to continue
+                        practicing.
                     </p>
 
                     <div className="mt-5 flex flex-wrap gap-3">
                         <Link
-                            href="/interview-prep"
+                            href="/question-bank"
                             className="rounded-xl bg-white px-4 py-2.5 text-sm font-semibold text-[#0F172A] transition hover:bg-[#E2E8F0]"
                         >
-                            Interview Prep
+                            Question Bank
                         </Link>
 
                         <Link
-                            href="/question-bank"
+                            href="/interview"
                             className="rounded-xl border border-[#475569] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#1E293B]"
                         >
-                            Question Bank
+                            Mock Interviews
                         </Link>
                     </div>
                 </div>

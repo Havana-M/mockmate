@@ -23,6 +23,45 @@ from app.api.snippets import router as snippets_router
 # Automatically create all database tables on server startup
 Base.metadata.create_all(bind=engine)
 
+def _ensure_database_columns():
+    from sqlalchemy import text
+    with engine.connect() as conn:
+        try:
+            # interview_sessions
+            res = conn.execute(text("PRAGMA table_info(interview_sessions)")).fetchall()
+            if res:
+                cols = {row[1] for row in res}
+                if "selected_project" not in cols:
+                    conn.execute(text("ALTER TABLE interview_sessions ADD COLUMN selected_project VARCHAR(255)"))
+                if "final_report" not in cols:
+                    conn.execute(text("ALTER TABLE interview_sessions ADD COLUMN final_report JSON"))
+
+            # questions
+            q_res = conn.execute(text("PRAGMA table_info(questions)")).fetchall()
+            if q_res:
+                q_cols = {row[1] for row in q_res}
+                if "model_answer" not in q_cols:
+                    conn.execute(text("ALTER TABLE questions ADD COLUMN model_answer TEXT"))
+                if "explanation" not in q_cols:
+                    conn.execute(text("ALTER TABLE questions ADD COLUMN explanation TEXT"))
+
+            # question_bank_items
+            qb_res = conn.execute(text("PRAGMA table_info(question_bank_items)")).fetchall()
+            if qb_res:
+                qb_cols = {row[1] for row in qb_res}
+                if "correct_answer" not in qb_cols:
+                    conn.execute(text("ALTER TABLE question_bank_items ADD COLUMN correct_answer TEXT"))
+                if "explanation" not in qb_cols:
+                    conn.execute(text("ALTER TABLE question_bank_items ADD COLUMN explanation TEXT"))
+                conn.execute(text("UPDATE question_bank_items SET correct_answer = answer_explanation WHERE (correct_answer IS NULL OR correct_answer = '') AND answer_explanation IS NOT NULL"))
+                conn.execute(text("UPDATE question_bank_items SET explanation = answer_explanation WHERE (explanation IS NULL OR explanation = '') AND answer_explanation IS NOT NULL"))
+
+            conn.commit()
+        except Exception as exc:
+            print("DB Schema Migration Warning:", exc)
+
+_ensure_database_columns()
+
 
 # ============================================================
 # FASTAPI APPLICATION
@@ -49,10 +88,14 @@ origins = [
     "https://mockmate-weld.vercel.app",
 ]
 
+env_frontend = os.getenv("FRONTEND_URL", "").strip()
+if env_frontend and env_frontend not in origins:
+    origins.append(env_frontend)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,
+    allow_origins=origins if origins else ["*"],
+    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

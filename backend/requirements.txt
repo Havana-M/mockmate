@@ -13,3 +13,4 @@ pypdf
 openai
 email-validator
 httpx
+gunicorn

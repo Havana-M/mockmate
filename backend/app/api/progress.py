@@ -69,10 +69,38 @@ def progress_summary(
             "score": round(sum(values) / len(values), 2) if values else None,
         })
 
+    # Category breakdown for the 4 categories
+    category_counts = defaultdict(int)
+    category_scores = defaultdict(list)
+    for s in completed_sessions:
+        cat = s.track_type or "technical"
+        category_counts[cat] += 1
+        if s.overall_score is not None and s.overall_score > 0:
+            category_scores[cat].append(float(s.overall_score))
+
+    category_stats = [
+        {
+            "category": cat,
+            "name": {
+                "technical": "Technical Interview",
+                "project_based": "Project-Based Interview",
+                "hr": "HR Interview",
+                "resume_cross_question": "Resume Cross-Questioning",
+            }.get(cat, cat.replace("_", " ").title()),
+            "completed": category_counts[cat],
+            "average_score": round(sum(category_scores[cat]) / len(category_scores[cat]), 1) if category_scores[cat] else None,
+        }
+        for cat in ["technical", "project_based", "hr", "resume_cross_question"]
+    ]
+
     recent_activity = [
         {
             "session_id": session.id,
             "title": session.role_title,
+            "category": session.track_type,
+            "track_type": session.track_type,
+            "difficulty": session.difficulty,
+            "selected_project": getattr(session, "selected_project", None),
             "date": session.created_at.isoformat() if getattr(session, "created_at", None) else None,
             "score": session.overall_score,
             "status": session.status,
@@ -95,6 +123,7 @@ def progress_summary(
         "practice_streak": streak,
         "weekly_scores": weekly_scores,
         "skill_progress": skill_progress,
+        "category_stats": category_stats,
         "recent_activity": recent_activity,
     }
 

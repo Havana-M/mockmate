@@ -16,9 +16,10 @@ router = APIRouter(prefix="/api/question-bank", tags=["Question Bank"])
 
 
 class GenerateQuestionBankRequest(BaseModel):
-    role_title: str = Field(min_length=2)
-    topic: str = Field(min_length=2)
-    target_count: int = Field(default=50, ge=50, le=100)
+    role_title: str = Field(min_length=1)
+    topic: str = Field(min_length=1)
+    difficulty: Optional[str] = Field(default="Medium")
+    target_count: Optional[int] = Field(default=50, ge=1)
 
 
 class CompleteQuestionRequest(BaseModel):
@@ -88,7 +89,9 @@ def list_questions(
                 "question": item.question_text,
                 "question_type": item.question_type,
                 "difficulty": item.difficulty,
-                "answer_explanation": item.answer_explanation,
+                "correct_answer": item.correct_answer or item.answer_explanation or "",
+                "explanation": item.explanation or item.answer_explanation or "",
+                "answer_explanation": item.answer_explanation or item.explanation or "",
             }
             for item in questions
         ]
@@ -101,56 +104,69 @@ def generate_question_bank(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Generate and persist a role/topic question bank using OpenAI.
+    """Generate and persist a minimum of 50 relevant interview questions using OpenAI.
 
-    The UI contains no question content. Questions are generated once and stored
-    in the database so subsequent requests read real persisted records.
+    Every question includes a correct answer and a clear explanation.
+    Duplicates are avoided by comparing against existing questions.
     """
+
+    clean_role = payload.role_title.strip()
+    clean_topic = payload.topic.strip()
+    requested_diff = (payload.difficulty or "Medium").strip().title()
 
     existing = (
         db.query(QuestionBankItem)
         .filter(
-            QuestionBankItem.role_title == payload.role_title.strip(),
-            QuestionBankItem.topic == payload.topic.strip(),
+            func.lower(QuestionBankItem.role_title) == clean_role.lower(),
+            func.lower(QuestionBankItem.topic) == clean_topic.lower(),
         )
         .all()
     )
 
-    if len(existing) >= payload.target_count:
-        return {"created": 0, "total": len(existing), "message": "Question bank already has enough questions."}
-
     client = _client()
-    existing_text = {item.question_text.strip().lower() for item in existing}
+    existing_text = {" ".join(item.question_text.strip().lower().split()) for item in existing}
+    
+    # Generate at least 50 questions
+    target_to_create = max(50, payload.target_count or 50)
     created = 0
     attempts = 0
 
-    while len(existing) + created < payload.target_count and attempts < 5:
+    if requested_diff in {"Easy", "Medium", "Hard"}:
+        diff_instruction = f"- All questions MUST strictly be {requested_diff} difficulty level."
+    else:
+        diff_instruction = "- Naturally balance difficulty across Easy, Medium, and Hard."
+
+    while created < target_to_create and attempts < 7:
         attempts += 1
-        remaining = payload.target_count - len(existing) - created
+        remaining = target_to_create - created
         batch_size = min(remaining, 25)
+        ask_count = max(batch_size, 5)
 
         prompt = f"""
-Create {batch_size} distinct technical interview questions for this role and topic.
+Create {ask_count} distinct, high-quality technical interview questions for this role and topic.
 
-ROLE: {payload.role_title.strip()}
-TOPIC: {payload.topic.strip()}
+ROLE: {clean_role}
+TOPIC: {clean_topic}
+DIFFICULTY: {requested_diff}
 
 Requirements:
-- Questions must be genuinely relevant to the role and topic.
-- Mix Easy, Medium, and Hard naturally.
-- Include conceptual, practical, debugging, and coding questions where appropriate.
-- Do not repeat or paraphrase another question.
-- Do not include answers in the question text.
-- Return concise answer/explanation guidance separately.
+- Questions must be genuinely relevant and insightful for the role and topic.
+{diff_instruction}
+- Include conceptual, practical, scenario-based, and problem-solving questions.
+- Every question MUST be unique and not repeat or paraphrase existing questions.
+- Every question MUST include:
+  1. "correct_answer": A direct, accurate, and comprehensive correct answer.
+  2. "explanation": A clear and detailed explanation that breaks down why the answer is correct, how it functions in real-world scenarios, and important caveats or best practices.
 
-Return ONLY JSON:
+Return ONLY a valid JSON object matching this schema:
 {{
   "questions": [
     {{
-      "question": "...",
+      "question": "The interview question text",
       "question_type": "conceptual|practical|coding|system_design",
-      "difficulty": "Easy|Medium|Hard",
-      "answer_explanation": "..."
+      "difficulty": "{requested_diff if requested_diff in {'Easy', 'Medium', 'Hard'} else 'Easy|Medium|Hard'}",
+      "correct_answer": "Accurate, complete answer",
+      "explanation": "Clear in-depth explanation and reasoning"
     }}
   ]
 }}
@@ -175,23 +191,46 @@ Return ONLY JSON:
             if not isinstance(item, dict):
                 continue
             text = str(item.get("question", "")).strip()
-            if not text or text.lower() in existing_text:
+            if not text:
                 continue
-            difficulty = str(item.get("difficulty", "Medium")).title()
-            if difficulty not in {"Easy", "Medium", "Hard"}:
-                difficulty = "Medium"
+            norm = " ".join(text.lower().split())
+            if norm in existing_text:
+                continue
+
+            if requested_diff in {"Easy", "Medium", "Hard"}:
+                difficulty = requested_diff
+            else:
+                difficulty = str(item.get("difficulty", "Medium")).strip().title()
+                if difficulty not in {"Easy", "Medium", "Hard"}:
+                    difficulty = "Medium"
+
+            correct_answer = str(item.get("correct_answer", "") or item.get("answer", "")).strip()
+            explanation = str(item.get("explanation", "") or item.get("answer_explanation", "")).strip()
+            if not correct_answer and explanation:
+                correct_answer = explanation
+            if not explanation and correct_answer:
+                explanation = correct_answer
+
+            combined_explanation = (
+                f"Answer: {correct_answer}\n\nExplanation: {explanation}"
+                if (correct_answer and explanation and correct_answer != explanation)
+                else (correct_answer or explanation)
+            )
+
             question = QuestionBankItem(
-                role_title=payload.role_title.strip(),
-                topic=payload.topic.strip(),
+                role_title=clean_role,
+                topic=clean_topic,
                 question_text=text,
                 question_type=str(item.get("question_type", "conceptual")),
                 difficulty=difficulty,
-                answer_explanation=str(item.get("answer_explanation", "")).strip(),
+                correct_answer=correct_answer,
+                explanation=explanation,
+                answer_explanation=combined_explanation,
             )
             db.add(question)
-            existing_text.add(text.lower())
+            existing_text.add(norm)
             created += 1
-            if len(existing) + created >= payload.target_count:
+            if created >= target_to_create:
                 break
 
         db.commit()
@@ -199,19 +238,23 @@ Return ONLY JSON:
     total = (
         db.query(QuestionBankItem)
         .filter(
-            QuestionBankItem.role_title == payload.role_title.strip(),
-            QuestionBankItem.topic == payload.topic.strip(),
+            func.lower(QuestionBankItem.role_title) == clean_role.lower(),
+            func.lower(QuestionBankItem.topic) == clean_topic.lower(),
         )
         .count()
     )
 
-    if total < payload.target_count:
+    if created < target_to_create and total < 50:
         raise HTTPException(
             status_code=502,
-            detail=f"Generated {total} unique questions; could not reach {payload.target_count}. Run generation again to fill the remaining questions.",
+            detail=f"Generated {created} questions; could not reach minimum 50. Please try again.",
         )
 
-    return {"created": created, "total": total, "message": "Question bank generated and saved."}
+    return {
+        "created": created,
+        "total": total,
+        "message": f"Question bank generated and saved ({created} new questions added, {total} total).",
+    }
 
 
 @router.post("/{question_id}/complete")

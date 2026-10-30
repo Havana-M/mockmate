@@ -67,6 +67,8 @@ class InterviewSession(Base):
     difficulty = Column(String(50), nullable=False)
     overall_score = Column(Float, default=0.0)
     status = Column(String(50), default="in_progress")
+    selected_project = Column(String(255), nullable=True)
+    final_report = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=utc_now)
 
     user = relationship(
@@ -100,6 +102,8 @@ class Question(Base):
     question_type = Column(String(50), default="voice")
     difficulty = Column(String(50), default="Medium")
     ideal_answer = Column(Text, nullable=True)
+    model_answer = Column(Text, nullable=True)
+    explanation = Column(Text, nullable=True)
 
     session = relationship(
         "InterviewSession",
@@ -241,6 +245,8 @@ class QuestionBankItem(Base):
     question_text = Column(Text, nullable=False)
     question_type = Column(String(50), default="conceptual")
     difficulty = Column(String(50), default="Medium")
+    correct_answer = Column(Text, nullable=True)
+    explanation = Column(Text, nullable=True)
     answer_explanation = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utc_now)
 
