@@ -29,39 +29,72 @@ export default function QuestionBankPage() {
   const [topic, setTopic] = useState("");
   const [difficulty, setDifficulty] = useState("Medium");
   const [hasGenerated, setHasGenerated] = useState(false);
-  const [loading, setLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [generatedFor, setGeneratedFor] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   const token = typeof window !== "undefined" ? localStorage.getItem("mockmate_token") : null;
+  const selectionKey = `${role.trim().toLowerCase()}|${topic.trim().toLowerCase()}|${difficulty}`;
+  const canLoadMore = generatedFor === selectionKey;
 
-  const load = async (selectedRole = role, selectedTopic = topic, selectedDifficulty = difficulty) => {
-    setLoading(true);
+  const generate = async (append = false) => {
+    if (!token) {
+      setError("Please sign in before generating questions.");
+      return;
+    }
+    if (!role.trim() || !topic.trim()) {
+      setError("Please enter both a target role and topic before generating questions.");
+      return;
+    }
+
+    if (append) setLoadingMore(true);
+    else setGenerating(true);
     setError(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 55_000);
+
     try {
-      const params = new URLSearchParams();
-      if (selectedRole.trim()) params.set("role_title", selectedRole.trim());
-      if (selectedTopic.trim()) params.set("topic", selectedTopic.trim());
-      if (selectedDifficulty && selectedDifficulty !== "Mixed") {
-        params.set("difficulty", selectedDifficulty);
-      }
+      const response = await fetch(`${API_BASE_URL}/api/question-bank/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          role_title: role.trim(),
+          topic: topic.trim(),
+          difficulty,
+          target_count: 10,
+        }),
+        signal: controller.signal,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "Failed to generate questions. Please try again.");
 
-      const [questionResponse, catalogResponse] = await Promise.all([
-        fetch(`${API_BASE_URL}/api/question-bank?${params.toString()}`),
-        fetch(`${API_BASE_URL}/api/question-bank/catalog`),
-      ]);
-
-      const questionData = await questionResponse.json();
-      const catalogData = await catalogResponse.json();
-      if (!questionResponse.ok) throw new Error(questionData.detail || "Failed to load question bank");
-      if (!catalogResponse.ok) throw new Error(catalogData.detail || "Failed to load question bank catalog");
-
-      setQuestions(questionData.questions || []);
-      setCatalog(catalogData.catalog || []);
+      const batch = (data.questions || []) as Question[];
+      if (batch.length === 0) throw new Error("No new questions were generated. Please try this batch again.");
+      setQuestions((current) => append ? [...current, ...batch] : batch);
+      setHasGenerated(true);
+      setGeneratedFor(`${role.trim().toLowerCase()}|${topic.trim().toLowerCase()}|${difficulty}`);
+      setCatalog((current) => {
+        const found = current.some((item) => item.role_title.toLowerCase() === role.trim().toLowerCase() && item.topic.toLowerCase() === topic.trim().toLowerCase());
+        if (!found) return [...current, { role_title: role.trim(), topic: topic.trim(), count: data.total || batch.length }];
+        return current.map((item) =>
+          item.role_title.toLowerCase() === role.trim().toLowerCase() && item.topic.toLowerCase() === topic.trim().toLowerCase()
+            ? { ...item, count: data.total || item.count + batch.length }
+            : item
+        );
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load question bank");
+      setError(
+        err instanceof DOMException && err.name === "AbortError"
+          ? "Question generation took too long. Please try again."
+          : err instanceof Error
+            ? err.message
+            : "Failed to generate questions. Please verify your connection and try again."
+      );
     } finally {
-      setLoading(false);
+      window.clearTimeout(timeoutId);
+      setGenerating(false);
+      setLoadingMore(false);
     }
   };
 
@@ -104,46 +137,6 @@ export default function QuestionBankPage() {
     [catalog, role]
   );
   const difficulties = ["Medium", "Easy", "Hard", "Mixed"];
-
-  const generate = async () => {
-    if (!token) {
-      setError("Please sign in before generating questions.");
-      return;
-    }
-    if (!role.trim() || !topic.trim()) {
-      setError("Please enter both a target role and topic before generating questions.");
-      return;
-    }
-
-    setGenerating(true);
-    setError(null);
-    try {
-      const response = await fetch(`${API_BASE_URL}/api/question-bank/generate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          role_title: role.trim(),
-          topic: topic.trim(),
-          difficulty: difficulty,
-          target_count: 50,
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.detail || "Failed to generate questions. Please try again.");
-      }
-      await load(role.trim(), topic.trim(), difficulty);
-      setHasGenerated(true);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Failed to generate questions. Please verify your connection or OpenAI API configuration and try again."
-      );
-    } finally {
-      setGenerating(false);
-    }
-  };
 
   const toggleComplete = async (id: number) => {
     if (!token) return;
@@ -203,12 +196,12 @@ export default function QuestionBankPage() {
               {difficulties.map((value) => <option key={value} value={value}>{value}</option>)}
             </select>
             <button
-              onClick={generate}
-              disabled={generating}
+              onClick={() => generate()}
+              disabled={generating || loadingMore}
               className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F172A] px-4 py-3 font-semibold text-white disabled:opacity-60 hover:bg-[#1E293B] transition-colors"
             >
               <Sparkles className={`h-4 w-4 ${generating ? "animate-spin" : ""}`} />
-              {generating ? "Generating Questions..." : "Generate Questions"}
+              {generating ? "Generating 10 Questions..." : hasGenerated ? "Generate New Set" : "Generate 10 Questions"}
             </button>
           </div>
 
@@ -221,7 +214,7 @@ export default function QuestionBankPage() {
               </div>
               <h3 className="mt-4 text-xl font-bold text-[#0F172A]">Generating Questions...</h3>
               <p className="mx-auto mt-2 max-w-lg text-sm text-[#64748B]">
-                Generating a minimum of 50 relevant questions for <strong className="text-[#0F172A]">{role}</strong> · {topic} ({difficulty} difficulty) with clear answers and explanations using OpenAI. This will take a few moments.
+                Preparing 10 focused questions for <strong className="text-[#0F172A]">{role}</strong> · {topic} ({difficulty} difficulty).
               </p>
             </div>
           )}
@@ -231,7 +224,7 @@ export default function QuestionBankPage() {
               <BookOpen className="mx-auto h-10 w-10 text-[#94A3B8]" />
               <h2 className="mt-4 text-xl font-bold text-[#0F172A]">Ready to Practice?</h2>
               <p className="mx-auto mt-2 max-w-xl text-sm text-[#64748B]">
-                Enter a target role and topic, select your desired difficulty, and click <strong className="text-[#0F172A]">Generate Questions</strong> to generate at least 50 tailored questions with comprehensive answers and explanations.
+                Enter a target role and topic, select a difficulty, and generate 10 tailored questions. Load another batch whenever you are ready.
               </p>
             </div>
           )}
@@ -242,13 +235,13 @@ export default function QuestionBankPage() {
                 <div>
                   <h2 className="text-xl font-bold">Practice Questions</h2>
                   <p className="mt-1 text-sm text-[#64748B]">
-                    {loading ? "Loading..." : `${questions.length} questions available for ${role} (${topic})`}
+                    {questions.length} questions generated for {role} ({topic})
                   </p>
                 </div>
               </div>
 
               <div className="space-y-4">
-                {!loading && questions.map((item, index) => {
+                {questions.map((item, index) => {
                   const isCompleted = completed.includes(item.id);
                   const isExpanded = expandedIds.includes(item.id);
                   return (
@@ -314,13 +307,26 @@ export default function QuestionBankPage() {
                   );
                 })}
 
-                {!loading && questions.length === 0 && (
+                {questions.length === 0 && (
                   <div className="rounded-2xl border border-dashed border-[#CBD5E1] bg-white p-12 text-center shadow-sm">
                     <BookOpen className="mx-auto h-10 w-10 text-[#94A3B8]" />
                     <h2 className="mt-4 text-xl font-bold">No questions found</h2>
                     <p className="mx-auto mt-2 max-w-xl text-sm text-[#64748B]">
                       Click &quot;Generate Questions&quot; to generate questions for this role and topic.
                     </p>
+                  </div>
+                )}
+
+                {questions.length > 0 && (
+                  <div className="flex justify-center py-4">
+                    <button
+                      onClick={() => generate(true)}
+                      disabled={generating || loadingMore || !canLoadMore}
+                      className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#CBD5E1] bg-white px-6 py-3 text-sm font-semibold text-[#0F172A] transition-colors hover:bg-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <Sparkles className={`h-4 w-4 ${loadingMore ? "animate-spin" : ""}`} />
+                      {loadingMore ? "Generating Next 10..." : canLoadMore ? "Load More Questions" : "Generate a New Set Above"}
+                    </button>
                   </div>
                 )}
               </div>

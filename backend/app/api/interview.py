@@ -1,5 +1,7 @@
+import logging
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
+from openai import APIConnectionError, APIStatusError, APITimeoutError, AuthenticationError, RateLimitError
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -7,14 +9,39 @@ from app.api.auth import get_current_user
 from app.db.database import get_db
 from ..models import Feedback, InterviewSession, Question, Resume, User
 from app.services.ai_service import (
+    AdaptiveQuestionGenerationError,
     extract_resume_info,
-    generate_category_questions,
-    generate_interview_questions,
     evaluate_single_answer,
     generate_final_report,
+    generate_adaptive_interview_step,
 )
 
 router = APIRouter(prefix="/api/interview", tags=["Mock Interview"])
+logger = logging.getLogger(__name__)
+
+
+def _adaptive_generation_http_error(exc: Exception, phase: str) -> HTTPException:
+    logger.error(
+        "Adaptive interview generation failed during %s",
+        phase,
+        exc_info=(type(exc), exc, exc.__traceback__),
+    )
+
+    if isinstance(exc, APITimeoutError):
+        return HTTPException(status_code=504, detail="OpenAI timed out while preparing the interview question. Please try again.")
+    if isinstance(exc, APIConnectionError):
+        return HTTPException(status_code=502, detail="The interview service could not connect to OpenAI. Please try again.")
+    if isinstance(exc, AuthenticationError):
+        return HTTPException(status_code=503, detail="OpenAI rejected the configured API key. Check the backend OPENAI_API_KEY setting.")
+    if isinstance(exc, RateLimitError):
+        return HTTPException(status_code=429, detail="OpenAI is rate-limiting requests or the configured quota is exhausted. Please try again later.")
+    if isinstance(exc, APIStatusError):
+        return HTTPException(status_code=502, detail=f"OpenAI rejected the interview request (HTTP {exc.status_code}). Check backend model access and configuration.")
+    if isinstance(exc, ValueError) and "OPENAI_API_KEY" in str(exc):
+        return HTTPException(status_code=503, detail="OPENAI_API_KEY is not configured for the backend service.")
+    if isinstance(exc, AdaptiveQuestionGenerationError):
+        return HTTPException(status_code=502, detail="OpenAI returned an unusable interview question. Please retry the request.")
+    return HTTPException(status_code=503, detail="The adaptive interviewer could not generate a question. Check backend logs and try again.")
 
 
 class CreateSessionRequest(BaseModel):
@@ -23,6 +50,7 @@ class CreateSessionRequest(BaseModel):
     role_title: Optional[str] = None
     selected_project: Optional[str] = None
     resume_id: Optional[int] = None
+    question_limit: int = Field(default=10, ge=5, le=15)
 
 
 class EvaluateQuestionRequest(BaseModel):
@@ -97,7 +125,7 @@ def generate_session(
     current_user: User = Depends(get_current_user),
 ):
     """
-    Generate an interview session with EXACTLY 10 questions for one of the 4 categories:
+    Generate an adaptive interview session with one opening question for one of the 4 categories:
     - technical: questions based on skills, frameworks, databases, and tools
     - project_based: questions based on the user-selected project from resume
     - hr: self-introduction, strengths, weaknesses, teamwork, career goals, job motivation
@@ -158,6 +186,7 @@ def generate_session(
         role_title=session_title,
         track_type=category,
         difficulty=difficulty,
+        question_limit=payload.question_limit,
         selected_project=payload.selected_project.strip() if payload.selected_project else None,
         overall_score=0.0,
         status="in_progress",
@@ -166,34 +195,38 @@ def generate_session(
     db.commit()
     db.refresh(session)
 
-    # Generate EXACTLY 10 questions
-    generated = generate_category_questions(
-        category=category,
-        difficulty=difficulty,
-        resume_context=resume_text,
-        selected_project=payload.selected_project,
-        role_title=session_title,
-    )
-
-    if not generated:
+    try:
+        step = generate_adaptive_interview_step(
+            category=category,
+            current_difficulty=difficulty,
+            resume_context=resume_text,
+            selected_project=payload.selected_project,
+            role_title=session_title,
+            history=[],
+            question_limit=session.question_limit,
+        )
+        generated = step.get("question")
+    except Exception as exc:
         db.delete(session)
         db.commit()
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to generate interview questions. Please verify your OpenAI API key and try again.",
-        )
+        raise _adaptive_generation_http_error(exc, f"opening question for user {current_user.id}") from exc
 
-    for item in generated:
-        q = Question(
-            session_id=session.id,
-            question_text=item.get("text", ""),
-            question_type=item.get("category", category),
-            difficulty=item.get("difficulty", difficulty),
-            ideal_answer=item.get("expected_answer_hints", ""),
-            model_answer=item.get("model_answer", ""),
-            explanation=item.get("explanation", ""),
-        )
-        db.add(q)
+    if not step.get("should_continue") or not generated:
+        db.delete(session)
+        db.commit()
+        error = AdaptiveQuestionGenerationError("Opening question response did not contain a question.")
+        raise _adaptive_generation_http_error(error, f"opening question for user {current_user.id}") from error
+
+    question = Question(
+        session_id=session.id,
+        question_text=generated.get("text", ""),
+        question_type=generated.get("category", category),
+        difficulty=generated.get("difficulty", difficulty),
+        ideal_answer=generated.get("expected_answer_hints", ""),
+        model_answer=generated.get("model_answer", ""),
+        explanation=generated.get("explanation", ""),
+    )
+    db.add(question)
 
     db.commit()
 
@@ -203,8 +236,9 @@ def generate_session(
         "category": session.track_type,
         "difficulty": session.difficulty,
         "selected_project": session.selected_project,
-        "questions_count": len(generated),
-        "message": f"Generated {len(generated)} questions for your {category.replace('_', ' ').title()} interview.",
+        "questions_count": 1,
+        "question_limit": session.question_limit,
+        "message": f"Your adaptive {category.replace('_', ' ').title()} interview is ready.",
     }
 
 
@@ -279,9 +313,10 @@ def get_session_details(
                 "question_id": fb.question_id,
                 "user_transcript": fb.user_transcript,
                 "technical_score": fb.technical_score,
+                "relevance_score": getattr(fb, "relevance_score", None),
                 "communication_score": fb.communication_score,
                 "star_score": fb.star_score,
-                "overall_score": round((fb.technical_score + fb.communication_score) / 2) if fb.technical_score and fb.communication_score else fb.technical_score,
+                "overall_score": round((fb.technical_score + (fb.relevance_score if fb.relevance_score is not None else fb.technical_score) + fb.communication_score) / (3 if fb.relevance_score is not None else 2)) if fb.technical_score is not None and fb.communication_score is not None else fb.technical_score,
                 "strengths": fb.strengths or [],
                 "weaknesses": fb.weaknesses or [],
                 "improved_answer": fb.improved_answer,
@@ -295,6 +330,7 @@ def get_session_details(
         "track_type": session.track_type,
         "category": session.track_type,
         "difficulty": session.difficulty,
+        "question_limit": session.question_limit,
         "selected_project": getattr(session, "selected_project", None),
         "status": session.status,
         "overall_score": session.overall_score,
@@ -379,6 +415,7 @@ def evaluate_question_answer(
 
     feedback.user_transcript = clean_answer
     feedback.technical_score = eval_result["technical_score"]
+    feedback.relevance_score = eval_result["relevance_score"]
     feedback.communication_score = eval_result["communication_score"]
     feedback.star_score = eval_result["star_score"]
     feedback.strengths = eval_result["strengths"]
@@ -404,6 +441,127 @@ def evaluate_question_answer(
     }
 
 
+@router.post("/{session_id}/next-question")
+def get_next_adaptive_question(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Use the latest evaluated answer to decide whether to continue and generate one follow-up."""
+    session = (
+        db.query(InterviewSession)
+        .filter(
+            InterviewSession.id == session_id,
+            InterviewSession.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not session:
+        raise HTTPException(status_code=404, detail="Interview session not found")
+    if session.status != "in_progress":
+        raise HTTPException(status_code=400, detail="This interview session is no longer active.")
+
+    questions = (
+        db.query(Question)
+        .filter(Question.session_id == session.id)
+        .order_by(Question.id.asc())
+        .all()
+    )
+    if not questions:
+        raise HTTPException(status_code=400, detail="No questions found for this interview session.")
+
+    feedbacks = (
+        db.query(Feedback)
+        .filter(Feedback.session_id == session.id)
+        .all()
+    )
+    feedback_by_question = {feedback.question_id: feedback for feedback in feedbacks}
+    latest = questions[-1]
+    latest_feedback = feedback_by_question.get(latest.id)
+
+    if latest_feedback is None or not latest_feedback.user_transcript:
+        raise HTTPException(status_code=400, detail="Submit an answer to the current question before continuing.")
+
+    resume = (
+        db.query(Resume)
+        .filter(Resume.user_id == current_user.id)
+        .order_by(Resume.id.desc())
+        .first()
+    )
+    history = []
+    for question in questions:
+        feedback = feedback_by_question.get(question.id)
+        history.append({
+            "text": question.question_text,
+            "difficulty": question.difficulty,
+            "answer": feedback.user_transcript if feedback else "",
+            "evaluation": {
+                "technical_score": feedback.technical_score,
+                "relevance_score": feedback.relevance_score,
+                "communication_score": feedback.communication_score,
+                "star_score": feedback.star_score,
+                "overall_score": round((feedback.technical_score + (feedback.relevance_score if feedback.relevance_score is not None else feedback.technical_score) + feedback.communication_score) / (3 if feedback.relevance_score is not None else 2)) if feedback else 0,
+                "strengths": feedback.strengths or [] if feedback else [],
+                "weaknesses": feedback.weaknesses or [] if feedback else [],
+            } if feedback else {},
+        })
+
+    try:
+        step = generate_adaptive_interview_step(
+            category=session.track_type,
+            current_difficulty=latest.difficulty,
+            resume_context=str(resume.parsed_text or "") if resume else "",
+            selected_project=session.selected_project,
+            role_title=session.role_title,
+            history=history,
+            question_limit=session.question_limit,
+        )
+    except Exception as exc:
+        raise _adaptive_generation_http_error(exc, f"follow-up question for session {session.id}") from exc
+
+    if not step.get("should_continue"):
+        session.status = "ready_to_finish"
+        db.commit()
+        return {
+            "should_continue": False,
+            "reason": step.get("reason", "The interview is complete."),
+            "question_count": len(questions),
+            "question_limit": session.question_limit,
+        }
+
+    item = step.get("question")
+    if not item:
+        raise HTTPException(status_code=503, detail="The adaptive interviewer did not return a question.")
+
+    question = Question(
+        session_id=session.id,
+        question_text=item["text"],
+        question_type=item.get("category", session.track_type),
+        difficulty=item.get("difficulty", latest.difficulty),
+        ideal_answer=item.get("expected_answer_hints", ""),
+        model_answer=item.get("model_answer", ""),
+        explanation=item.get("explanation", ""),
+    )
+    db.add(question)
+    db.commit()
+    db.refresh(question)
+
+    return {
+        "should_continue": True,
+        "question_count": len(questions) + 1,
+        "question_limit": session.question_limit,
+        "question": {
+            "id": question.id,
+            "text": question.question_text,
+            "type": question.question_type,
+            "difficulty": question.difficulty,
+            "ideal_answer": question.ideal_answer,
+            "model_answer": question.model_answer,
+            "explanation": question.explanation,
+        },
+    }
+
+
 @router.post("/{session_id}/finish")
 def finish_interview_session(
     session_id: int,
@@ -424,6 +582,8 @@ def finish_interview_session(
     )
     if not session:
         raise HTTPException(status_code=404, detail="Interview session not found")
+    if session.status != "ready_to_finish":
+        raise HTTPException(status_code=400, detail="The adaptive interviewer has not ended this session yet.")
 
     questions = (
         db.query(Question)
@@ -443,12 +603,14 @@ def finish_interview_session(
     for q in questions:
         fb = feedback_map.get(q.id)
         if fb and fb.user_transcript:
-            overall = round(((fb.technical_score or 0) + (fb.communication_score or 0)) / 2)
+            relevance = fb.relevance_score if fb.relevance_score is not None else (fb.technical_score or 0)
+            overall = round(((fb.technical_score or 0) + relevance + (fb.communication_score or 0)) / (3 if fb.relevance_score is not None else 2))
             evaluated_list.append({
                 "question_id": q.id,
                 "text": q.question_text,
                 "overall_score": overall,
                 "technical_score": fb.technical_score or 0,
+                "relevance_score": relevance,
                 "communication_score": fb.communication_score or 0,
                 "star_score": fb.star_score or 0,
                 "strengths": fb.strengths or [],
@@ -497,6 +659,8 @@ def get_session_report(
     )
     if not session:
         raise HTTPException(status_code=404, detail="Interview session not found")
+    if session.status != "completed":
+        raise HTTPException(status_code=400, detail="The final report is available after the adaptive interview ends.")
 
     questions = (
         db.query(Question)
@@ -518,12 +682,14 @@ def get_session_report(
         for q in questions:
             fb = feedback_map.get(q.id)
             if fb and fb.user_transcript:
-                overall = round(((fb.technical_score or 0) + (fb.communication_score or 0)) / 2)
+                relevance = fb.relevance_score if fb.relevance_score is not None else (fb.technical_score or 0)
+                overall = round(((fb.technical_score or 0) + relevance + (fb.communication_score or 0)) / (3 if fb.relevance_score is not None else 2))
                 evaluated_list.append({
                     "question_id": q.id,
                     "text": q.question_text,
                     "overall_score": overall,
                     "technical_score": fb.technical_score or 0,
+                    "relevance_score": relevance,
                     "communication_score": fb.communication_score or 0,
                     "star_score": fb.star_score or 0,
                     "strengths": fb.strengths or [],
@@ -555,9 +721,10 @@ def get_session_report(
             "candidate_answer": fb.user_transcript if fb else None,
             "feedback": {
                 "technical_score": fb.technical_score if fb else None,
+                "relevance_score": fb.relevance_score if fb else None,
                 "communication_score": fb.communication_score if fb else None,
                 "star_score": fb.star_score if fb else None,
-                "overall_score": round(((fb.technical_score or 0) + (fb.communication_score or 0)) / 2) if fb else None,
+                "overall_score": round(((fb.technical_score or 0) + (fb.relevance_score if fb.relevance_score is not None else (fb.technical_score or 0)) + (fb.communication_score or 0)) / (3 if fb.relevance_score is not None else 2)) if fb else None,
                 "strengths": fb.strengths if fb else [],
                 "weaknesses": fb.weaknesses if fb else [],
                 "improved_answer": fb.improved_answer if fb else "",

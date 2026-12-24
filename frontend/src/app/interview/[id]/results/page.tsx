@@ -39,6 +39,7 @@ interface ReportData {
     report?: {
         overall_score: number;
         technical_score_avg: number;
+        relevance_score_avg?: number;
         communication_score_avg: number;
         star_score_avg: number;
         readiness_status?: string;
@@ -58,6 +59,7 @@ interface ReportData {
         candidate_answer: string | null;
         feedback: {
             technical_score: number | null;
+            relevance_score: number | null;
             communication_score: number | null;
             star_score: number | null;
             overall_score: number | null;
@@ -279,17 +281,29 @@ export default function InterviewResultsPage() {
                     )}
                 </div>
 
-                {/* 3 PERFORMANCE DIMENSIONS */}
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                {/* PERFORMANCE DIMENSIONS */}
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                     <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-sm text-center">
                         <p className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
-                            Technical Correctness
+                            Correctness
                         </p>
                         <p className="mt-2 text-3xl font-extrabold text-[#0F172A]">
                             {report ? Math.round(report.technical_score_avg) : 0}%
                         </p>
                         <p className="mt-1 text-[11px] text-[#64748B]">
                             Accuracy & depth of technical concepts
+                        </p>
+                    </div>
+
+                    <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-sm text-center">
+                        <p className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
+                            Relevance
+                        </p>
+                        <p className="mt-2 text-3xl font-extrabold text-[#0F172A]">
+                            {report ? Math.round(report.relevance_score_avg ?? report.technical_score_avg) : 0}%
+                        </p>
+                        <p className="mt-1 text-[11px] text-[#64748B]">
+                            How directly each answer addressed the prompt
                         </p>
                     </div>
 
@@ -394,7 +408,7 @@ export default function InterviewResultsPage() {
                             </p>
                         </div>
                         <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-700">
-                            10 Questions
+                            {data.questions.length} Questions
                         </span>
                     </div>
 
@@ -468,13 +482,17 @@ export default function InterviewResultsPage() {
 
                                             {/* Question Sub-scores */}
                                             {fb && (
-                                                <div className="grid grid-cols-3 gap-2">
+                                                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                                                     <div className="rounded-lg border border-[#E2E8F0] bg-white p-2.5 text-center">
-                                                        <span className="text-[10px] font-bold text-[#64748B]">Technical</span>
+                                                        <span className="text-[10px] font-bold text-[#64748B]">Correctness</span>
                                                         <p className="font-extrabold text-sm text-[#0F172A]">{fb.technical_score}%</p>
                                                     </div>
                                                     <div className="rounded-lg border border-[#E2E8F0] bg-white p-2.5 text-center">
-                                                        <span className="text-[10px] font-bold text-[#64748B]">Communication</span>
+                                                        <span className="text-[10px] font-bold text-[#64748B]">Relevance</span>
+                                                        <p className="font-extrabold text-sm text-[#0F172A]">{fb.relevance_score ?? fb.technical_score}%</p>
+                                                    </div>
+                                                    <div className="rounded-lg border border-[#E2E8F0] bg-white p-2.5 text-center">
+                                                        <span className="text-[10px] font-bold text-[#64748B]">Clarity</span>
                                                         <p className="font-extrabold text-sm text-[#0F172A]">{fb.communication_score}%</p>
                                                     </div>
                                                     <div className="rounded-lg border border-[#E2E8F0] bg-white p-2.5 text-center">

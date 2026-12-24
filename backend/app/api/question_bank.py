@@ -3,7 +3,7 @@ import os
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from openai import OpenAI
+from openai import APIConnectionError, APITimeoutError, OpenAI
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -19,7 +19,7 @@ class GenerateQuestionBankRequest(BaseModel):
     role_title: str = Field(min_length=1)
     topic: str = Field(min_length=1)
     difficulty: Optional[str] = Field(default="Medium")
-    target_count: Optional[int] = Field(default=50, ge=1)
+    target_count: int = Field(default=10, ge=1, le=10)
 
 
 class CompleteQuestionRequest(BaseModel):
@@ -30,7 +30,7 @@ def _client() -> OpenAI:
     key = os.getenv("OPENAI_API_KEY")
     if not key:
         raise HTTPException(status_code=500, detail="OPENAI_API_KEY is not configured on the backend.")
-    return OpenAI(api_key=key)
+    return OpenAI(api_key=key, timeout=45.0, max_retries=0)
 
 
 @router.get("/catalog")
@@ -104,46 +104,39 @@ def generate_question_bank(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Generate and persist a minimum of 50 relevant interview questions using OpenAI.
+    """Generate and persist one batch of up to 10 relevant interview questions.
 
-    Every question includes a correct answer and a clear explanation.
-    Duplicates are avoided by comparing against existing questions.
+    Every question includes a concise correct answer and explanation. Existing questions
+    are used to reject duplicates without asking the model for another batch in this request.
     """
 
     clean_role = payload.role_title.strip()
     clean_topic = payload.topic.strip()
     requested_diff = (payload.difficulty or "Medium").strip().title()
 
-    existing = (
-        db.query(QuestionBankItem)
+    existing_rows = (
+        db.query(QuestionBankItem.id, QuestionBankItem.question_text)
         .filter(
             func.lower(QuestionBankItem.role_title) == clean_role.lower(),
             func.lower(QuestionBankItem.topic) == clean_topic.lower(),
         )
+        .order_by(QuestionBankItem.id.desc())
         .all()
     )
 
     client = _client()
-    existing_text = {" ".join(item.question_text.strip().lower().split()) for item in existing}
-    
-    # Generate at least 50 questions
-    target_to_create = max(50, payload.target_count or 50)
+    existing_text = {" ".join((item.question_text or "").strip().lower().split()) for item in existing_rows}
+    target_to_create = payload.target_count
     created = 0
-    attempts = 0
+    created_ids = []
 
     if requested_diff in {"Easy", "Medium", "Hard"}:
         diff_instruction = f"- All questions MUST strictly be {requested_diff} difficulty level."
     else:
         diff_instruction = "- Naturally balance difficulty across Easy, Medium, and Hard."
 
-    while created < target_to_create and attempts < 7:
-        attempts += 1
-        remaining = target_to_create - created
-        batch_size = min(remaining, 25)
-        ask_count = max(batch_size, 5)
-
-        prompt = f"""
-Create {ask_count} distinct, high-quality technical interview questions for this role and topic.
+    prompt = f"""
+Create exactly {target_to_create} distinct, high-quality technical interview questions for this role and topic.
 
 ROLE: {clean_role}
 TOPIC: {clean_topic}
@@ -153,10 +146,10 @@ Requirements:
 - Questions must be genuinely relevant and insightful for the role and topic.
 {diff_instruction}
 - Include conceptual, practical, scenario-based, and problem-solving questions.
-- Every question MUST be unique and not repeat or paraphrase existing questions.
+- Do not repeat or paraphrase any of these recent existing questions: {json.dumps([item.question_text for item in existing_rows[:40]])}
 - Every question MUST include:
-  1. "correct_answer": A direct, accurate, and comprehensive correct answer.
-  2. "explanation": A clear and detailed explanation that breaks down why the answer is correct, how it functions in real-world scenarios, and important caveats or best practices.
+    1. "correct_answer": A direct and accurate answer in 2-4 sentences.
+    2. "explanation": A clear explanation in 2-3 sentences with practical context or caveats.
 
 Return ONLY a valid JSON object matching this schema:
 {{
@@ -172,88 +165,104 @@ Return ONLY a valid JSON object matching this schema:
 }}
 """
 
-        try:
-            response: Any = client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[
-                    {"role": "system", "content": "You are an expert technical interview question-bank author."},
-                    {"role": "user", "content": prompt},
-                ],
-                temperature=0.7,
-                response_format={"type": "json_object"},
-            )
-            raw = response.choices[0].message.content or "{}"
-            data = json.loads(raw)
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"Question generation failed: {exc}")
-
-        for item in data.get("questions", []):
-            if not isinstance(item, dict):
-                continue
-            text = str(item.get("question", "")).strip()
-            if not text:
-                continue
-            norm = " ".join(text.lower().split())
-            if norm in existing_text:
-                continue
-
-            if requested_diff in {"Easy", "Medium", "Hard"}:
-                difficulty = requested_diff
-            else:
-                difficulty = str(item.get("difficulty", "Medium")).strip().title()
-                if difficulty not in {"Easy", "Medium", "Hard"}:
-                    difficulty = "Medium"
-
-            correct_answer = str(item.get("correct_answer", "") or item.get("answer", "")).strip()
-            explanation = str(item.get("explanation", "") or item.get("answer_explanation", "")).strip()
-            if not correct_answer and explanation:
-                correct_answer = explanation
-            if not explanation and correct_answer:
-                explanation = correct_answer
-
-            combined_explanation = (
-                f"Answer: {correct_answer}\n\nExplanation: {explanation}"
-                if (correct_answer and explanation and correct_answer != explanation)
-                else (correct_answer or explanation)
-            )
-
-            question = QuestionBankItem(
-                role_title=clean_role,
-                topic=clean_topic,
-                question_text=text,
-                question_type=str(item.get("question_type", "conceptual")),
-                difficulty=difficulty,
-                correct_answer=correct_answer,
-                explanation=explanation,
-                answer_explanation=combined_explanation,
-            )
-            db.add(question)
-            existing_text.add(norm)
-            created += 1
-            if created >= target_to_create:
-                break
-
-        db.commit()
-
-    total = (
-        db.query(QuestionBankItem)
-        .filter(
-            func.lower(QuestionBankItem.role_title) == clean_role.lower(),
-            func.lower(QuestionBankItem.topic) == clean_topic.lower(),
+    try:
+        response: Any = client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[
+                {"role": "system", "content": "You are an expert technical interview question-bank author. Return concise, accurate questions and answers."},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.5,
+            max_tokens=3500,
+            response_format={"type": "json_object"},
         )
-        .count()
-    )
+        raw = response.choices[0].message.content or "{}"
+        data = json.loads(raw)
+    except APITimeoutError as exc:
+        raise HTTPException(status_code=504, detail="Question generation timed out. Please try loading this batch again.") from exc
+    except APIConnectionError as exc:
+        raise HTTPException(status_code=502, detail="Could not connect to the question-generation service. Please try again.") from exc
+    except (json.JSONDecodeError, KeyError, TypeError, IndexError) as exc:
+        raise HTTPException(status_code=502, detail="The question-generation service returned an invalid response. Please try again.") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Question generation failed. Please try again.") from exc
 
-    if created < target_to_create and total < 50:
-        raise HTTPException(
-            status_code=502,
-            detail=f"Generated {created} questions; could not reach minimum 50. Please try again.",
+    raw_questions = data.get("questions", []) if isinstance(data, dict) else []
+    for item in raw_questions:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("question", "")).strip()
+        if not text:
+            continue
+        norm = " ".join(text.lower().split())
+        if norm in existing_text:
+            continue
+
+        if requested_diff in {"Easy", "Medium", "Hard"}:
+            difficulty = requested_diff
+        else:
+            difficulty = str(item.get("difficulty", "Medium")).strip().title()
+            if difficulty not in {"Easy", "Medium", "Hard"}:
+                difficulty = "Medium"
+
+        correct_answer = str(item.get("correct_answer", "") or item.get("answer", "")).strip()
+        explanation = str(item.get("explanation", "") or item.get("answer_explanation", "")).strip()
+        if not correct_answer and explanation:
+            correct_answer = explanation
+        if not explanation and correct_answer:
+            explanation = correct_answer
+
+        combined_explanation = (
+            f"Answer: {correct_answer}\n\nExplanation: {explanation}"
+            if (correct_answer and explanation and correct_answer != explanation)
+            else (correct_answer or explanation)
         )
+
+        question = QuestionBankItem(
+            role_title=clean_role,
+            topic=clean_topic,
+            question_text=text,
+            question_type=str(item.get("question_type", "conceptual")),
+            difficulty=difficulty,
+            correct_answer=correct_answer,
+            explanation=explanation,
+            answer_explanation=combined_explanation,
+        )
+        db.add(question)
+        db.flush()
+        created_ids.append(question.id)
+        existing_text.add(norm)
+        created += 1
+        if created >= target_to_create:
+            break
+
+    if not created:
+        db.rollback()
+        raise HTTPException(status_code=502, detail="No new questions were generated. Please try again.")
+
+    db.commit()
+
+    total = len(existing_rows) + created
+    created_questions = db.query(QuestionBankItem).filter(QuestionBankItem.id.in_(created_ids)).order_by(QuestionBankItem.id.asc()).all()
 
     return {
         "created": created,
         "total": total,
-        "message": f"Question bank generated and saved ({created} new questions added, {total} total).",
+        "questions": [
+            {
+                "id": item.id,
+                "role_title": item.role_title,
+                "topic": item.topic,
+                "question": item.question_text,
+                "question_type": item.question_type,
+                "difficulty": item.difficulty,
+                "correct_answer": item.correct_answer or item.answer_explanation or "",
+                "explanation": item.explanation or item.answer_explanation or "",
+                "answer_explanation": item.answer_explanation or item.explanation or "",
+            }
+            for item in created_questions
+        ],
+        "message": f"Added {created} new questions ({total} total for this role and topic).",
     }
 
 

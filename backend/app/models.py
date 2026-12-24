@@ -65,6 +65,7 @@ class InterviewSession(Base):
     role_title = Column(String(255), nullable=False)
     track_type = Column(String(50), nullable=False)
     difficulty = Column(String(50), nullable=False)
+    question_limit = Column(Integer, nullable=False, default=10)
     overall_score = Column(Float, default=0.0)
     status = Column(String(50), default="in_progress")
     selected_project = Column(String(255), nullable=True)
@@ -198,6 +199,11 @@ class Feedback(Base):
     technical_score = Column(
         Float,
         default=0.0
+    )
+
+    relevance_score = Column(
+        Float,
+        nullable=True
     )
 
     communication_score = Column(

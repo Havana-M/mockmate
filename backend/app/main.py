@@ -1,3 +1,4 @@
+import os
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -24,9 +25,18 @@ from app.api.snippets import router as snippets_router
 Base.metadata.create_all(bind=engine)
 
 def _ensure_database_columns():
-    from sqlalchemy import text
+    from sqlalchemy import inspect, text
     with engine.connect() as conn:
         try:
+            session_columns = {column["name"] for column in inspect(engine).get_columns("interview_sessions")}
+            if "question_limit" not in session_columns:
+                conn.execute(text("ALTER TABLE interview_sessions ADD COLUMN question_limit INTEGER NOT NULL DEFAULT 10"))
+
+            feedback_columns = {column["name"] for column in inspect(engine).get_columns("feedbacks")}
+            if "relevance_score" not in feedback_columns:
+                conn.execute(text("ALTER TABLE feedbacks ADD COLUMN relevance_score FLOAT"))
+            conn.commit()
+
             # interview_sessions
             res = conn.execute(text("PRAGMA table_info(interview_sessions)")).fetchall()
             if res:

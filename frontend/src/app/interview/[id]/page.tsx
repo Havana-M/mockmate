@@ -38,6 +38,7 @@ interface QuestionItem {
 
 interface QuestionFeedback {
     technical_score: number;
+    relevance_score: number;
     communication_score: number;
     star_score: number;
     overall_score: number;
@@ -55,6 +56,7 @@ interface SessionData {
     track_type: string;
     category?: string;
     difficulty: string;
+    question_limit: number;
     selected_project?: string;
     status: string;
     overall_score: number | null;
@@ -74,6 +76,7 @@ export default function InterviewRoomPage() {
     const [answers, setAnswers] = useState<Record<number, string>>({});
     const [feedbacks, setFeedbacks] = useState<Record<number, QuestionFeedback>>({});
     const [evaluating, setEvaluating] = useState(false);
+    const [advancing, setAdvancing] = useState(false);
     const [finishing, setFinishing] = useState(false);
     const [timerSeconds, setTimerSeconds] = useState(0);
     const [error, setError] = useState<string | null>(null);
@@ -153,6 +156,7 @@ export default function InterviewRoomPage() {
                     }
                     initialFeedbacks[qId] = {
                         technical_score: fb.technical_score,
+                        relevance_score: fb.relevance_score ?? fb.technical_score,
                         communication_score: fb.communication_score,
                         star_score: fb.star_score,
                         overall_score: fb.overall_score || fb.technical_score,
@@ -209,6 +213,7 @@ export default function InterviewRoomPage() {
 
             const evalObj: QuestionFeedback = {
                 technical_score: data.evaluation.technical_score,
+                relevance_score: data.evaluation.relevance_score ?? data.evaluation.technical_score,
                 communication_score: data.evaluation.communication_score,
                 star_score: data.evaluation.star_score,
                 overall_score: data.evaluation.overall_score,
@@ -230,7 +235,7 @@ export default function InterviewRoomPage() {
         }
     };
 
-    const handleNext = () => {
+    const handleAdvance = async () => {
         stopListening();
         stopSpeaking();
         setTranscript("");
@@ -238,6 +243,34 @@ export default function InterviewRoomPage() {
 
         if (session && currentIndex < session.questions.length - 1) {
             setCurrentIndex((prev) => prev + 1);
+            return;
+        }
+
+        if (!session || !currentQuestion || !feedbacks[currentQuestion.id]) return;
+
+        try {
+            setAdvancing(true);
+            const response = await fetch(`${API_BASE_URL}/api/interview/${sessionId}/next-question`, {
+                method: "POST",
+                headers: getAuthHeaders(),
+            });
+            const data = await response.json();
+            if (!response.ok) {
+                throw new Error(data.detail || "Failed to prepare the next adaptive step.");
+            }
+
+            if (!data.should_continue) {
+                setSession((prev) => prev ? { ...prev, status: "ready_to_finish" } : prev);
+                await handleFinishInterview(true);
+                return;
+            }
+
+            setSession((prev) => prev ? { ...prev, questions: [...prev.questions, data.question] } : prev);
+            setCurrentIndex((prev) => prev + 1);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Could not continue the adaptive interview.");
+        } finally {
+            setAdvancing(false);
         }
     };
 
@@ -252,7 +285,8 @@ export default function InterviewRoomPage() {
         }
     };
 
-    const handleFinishInterview = async () => {
+    const handleFinishInterview = async (afterAiDecision = false) => {
+        if (!session || (!afterAiDecision && session.status !== "ready_to_finish")) return;
         setError(null);
         try {
             setFinishing(true);
@@ -343,8 +377,14 @@ export default function InterviewRoomPage() {
                         <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-700 border border-blue-200">
                             {session.role_title}
                         </span>
-                        <span className="hidden sm:inline-block rounded-full bg-[#F1F5F9] px-2.5 py-1 text-xs font-semibold text-[#475569]">
-                            {session.difficulty}
+                        <span className={`hidden sm:inline-block rounded-full border px-2.5 py-1 text-xs font-bold ${
+                            currentQuestion?.difficulty === "Hard"
+                                ? "border-red-200 bg-red-50 text-red-700"
+                                : currentQuestion?.difficulty === "Easy"
+                                ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                : "border-blue-200 bg-blue-50 text-blue-700"
+                        }`}>
+                            {currentQuestion?.difficulty || session.difficulty}
                         </span>
                     </div>
 
@@ -355,8 +395,8 @@ export default function InterviewRoomPage() {
                         </div>
 
                         <button
-                            onClick={handleFinishInterview}
-                            disabled={finishing}
+                            onClick={() => handleFinishInterview()}
+                            disabled={finishing || session.status !== "ready_to_finish"}
                             className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F172A] px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-[#1E293B] disabled:opacity-50"
                         >
                             {finishing ? (
@@ -373,15 +413,15 @@ export default function InterviewRoomPage() {
 
             {/* MAIN CONTENT AREA */}
             <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 pt-6">
-                {/* 10-QUESTION PROGRESS SELECTOR BAR */}
+                {/* ADAPTIVE QUESTION PROGRESS */}
                 <div className="mb-6 rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-sm">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                         <div>
                             <span className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
-                                Question {currentIndex + 1} of {session.questions.length}
+                                Question {currentIndex + 1} of up to {session.question_limit}
                             </span>
                             <span className="ml-2 text-xs font-semibold text-emerald-600">
-                                ({answeredCount}/{session.questions.length} Evaluated)
+                                ({answeredCount} evaluated)
                             </span>
                         </div>
 
@@ -459,7 +499,13 @@ export default function InterviewRoomPage() {
                                     <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-bold text-blue-700">
                                         Q{currentIndex + 1}
                                     </span>
-                                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                                        currentQuestion?.difficulty === "Hard"
+                                            ? "bg-red-50 text-red-700"
+                                            : currentQuestion?.difficulty === "Easy"
+                                            ? "bg-emerald-50 text-emerald-700"
+                                            : "bg-blue-50 text-blue-700"
+                                    }`}>
                                         {currentQuestion?.difficulty}
                                     </span>
                                 </div>
@@ -517,13 +563,17 @@ export default function InterviewRoomPage() {
                                 </div>
 
                                 {/* Dimension Sub-Scores */}
-                                <div className="grid grid-cols-3 gap-3">
+                                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                                     <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-center">
-                                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">Technical</p>
+                                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">Correctness</p>
                                         <p className="mt-1 text-lg font-extrabold text-[#0F172A]">{currentFeedback.technical_score}%</p>
                                     </div>
                                     <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-center">
-                                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">Communication</p>
+                                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">Relevance</p>
+                                        <p className="mt-1 text-lg font-extrabold text-[#0F172A]">{currentFeedback.relevance_score}%</p>
+                                    </div>
+                                    <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-center">
+                                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">Clarity</p>
                                         <p className="mt-1 text-lg font-extrabold text-[#0F172A]">{currentFeedback.communication_score}%</p>
                                     </div>
                                     <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-center">
@@ -692,7 +742,7 @@ export default function InterviewRoomPage() {
                         <div className="mt-6 border-t border-[#F1F5F9] pt-4">
                             <button
                                 onClick={handleEvaluateAnswer}
-                                disabled={evaluating}
+                                disabled={evaluating || advancing}
                                 className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#0F172A] py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#1E293B] disabled:opacity-50"
                             >
                                 {evaluating ? (
@@ -730,7 +780,7 @@ export default function InterviewRoomPage() {
                     <div className="flex items-center gap-3">
                         {currentIndex < session.questions.length - 1 ? (
                             <button
-                                onClick={handleNext}
+                                onClick={handleAdvance}
                                 className="inline-flex items-center gap-2 rounded-xl bg-[#0F172A] px-6 py-2.5 text-xs font-bold text-white transition hover:bg-[#1E293B]"
                             >
                                 <span>Next Question</span>
@@ -738,16 +788,16 @@ export default function InterviewRoomPage() {
                             </button>
                         ) : (
                             <button
-                                onClick={handleFinishInterview}
-                                disabled={finishing}
+                                onClick={handleAdvance}
+                                disabled={!currentFeedback || evaluating || advancing || finishing}
                                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-6 py-2.5 text-xs font-bold text-white transition hover:bg-emerald-700 disabled:opacity-50 shadow-sm"
                             >
-                                {finishing ? (
+                                {advancing || finishing ? (
                                     <Loader2 className="h-4 w-4 animate-spin" />
                                 ) : (
-                                    <Award className="h-4 w-4" />
+                                    <Sparkles className="h-4 w-4" />
                                 )}
-                                <span>Complete Interview & View Final Report</span>
+                                <span>{advancing ? "Adapting Next Step..." : "Continue Interview"}</span>
                             </button>
                         )}
                     </div>

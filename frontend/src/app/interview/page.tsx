@@ -76,6 +76,7 @@ export default function MockInterviewsPage() {
     // Form inputs per category
     const [roleTitle, setRoleTitle] = useState("Software Developer");
     const [difficulty, setDifficulty] = useState<"Easy" | "Medium" | "Hard">("Medium");
+    const [questionLimit, setQuestionLimit] = useState(10);
     const [selectedProject, setSelectedProject] = useState<string>("");
     const [customProject, setCustomProject] = useState<string>("");
 
@@ -172,6 +173,7 @@ export default function MockInterviewsPage() {
                 role_title: roleTitle.trim() || "Software Engineer",
                 selected_project: projName || null,
                 resume_id: resumeData.resume_id || null,
+                question_limit: questionLimit,
             };
 
             const response = await fetch(`${API_BASE_URL}/api/interview/generate`, {
@@ -186,7 +188,7 @@ export default function MockInterviewsPage() {
                 throw new Error(data.detail || "Failed to generate interview questions.");
             }
 
-            // Redirect directly to the generated 10-question interview session
+            // Open the session with its first adaptive question
             router.push(`/interview/${data.session_id}`);
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to start interview.");
@@ -273,13 +275,13 @@ export default function MockInterviewsPage() {
                         <div>
                             <div className="inline-flex items-center gap-2 rounded-full bg-[#0F172A]/5 px-3 py-1 text-xs font-bold uppercase tracking-wider text-[#0F172A]">
                                 <Sparkles className="h-3.5 w-3.5 text-blue-600" />
-                                10-Question AI Mock Interviews
+                                Adaptive AI Mock Interviews
                             </div>
                             <h1 className="mt-2 text-3xl font-extrabold tracking-tight md:text-4xl text-[#0F172A]">
                                 Mock Interviews
                             </h1>
                             <p className="mt-2 text-sm md:text-base text-[#64748B]">
-                                Practice realistic 10-question interviews personalized from your resume across 4 specialized categories.
+                                Practice personalized interviews that adjust to your answers across 4 specialized categories.
                             </p>
                         </div>
                     </div>
@@ -391,7 +393,7 @@ export default function MockInterviewsPage() {
                                 Select Interview Category
                             </h2>
                             <span className="text-xs font-medium text-[#64748B]">
-                                Exactly 10 questions per session
+                                5 to 15 adaptive questions per session
                             </span>
                         </div>
 
@@ -522,12 +524,12 @@ export default function MockInterviewsPage() {
                                             {activeCategory === "resume_cross_question" && "Resume Cross-Questioning"}
                                         </span>
                                         <span className="text-sm font-semibold text-[#64748B]">
-                                            10 questions dynamically generated using OpenAI
+                                            One question at a time, adapted with OpenAI
                                         </span>
                                     </div>
 
                                     {/* Inputs for Technical and others */}
-                                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                                         {/* Target Role input */}
                                         <div>
                                             <label className="block text-xs font-bold uppercase tracking-wider text-[#64748B]">
@@ -577,6 +579,22 @@ export default function MockInterviewsPage() {
                                                 </div>
                                             </div>
                                         )}
+
+                                        <div>
+                                            <label htmlFor="question-limit" className="block text-xs font-bold uppercase tracking-wider text-[#64748B]">
+                                                Maximum Questions
+                                            </label>
+                                            <select
+                                                id="question-limit"
+                                                value={questionLimit}
+                                                onChange={(e) => setQuestionLimit(Number(e.target.value))}
+                                                className="mt-1.5 w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-4 py-2.5 text-sm font-medium text-[#0F172A] outline-none focus:border-[#0F172A] focus:bg-white"
+                                            >
+                                                {Array.from({ length: 11 }, (_, index) => index + 5).map((count) => (
+                                                    <option key={count} value={count}>{count} questions</option>
+                                                ))}
+                                            </select>
+                                        </div>
                                     </div>
 
                                     {/* Specific for Project-Based: Select Project from Resume */}
@@ -640,12 +658,12 @@ export default function MockInterviewsPage() {
                                         {generating ? (
                                             <>
                                                 <Loader2 className="h-5 w-5 animate-spin" />
-                                                <span>Generating 10 Questions...</span>
+                                                <span>Preparing First Question...</span>
                                             </>
                                         ) : (
                                             <>
                                                 <Mic className="h-5 w-5" />
-                                                <span>Start 10-Question Session</span>
+                                                <span>Start Adaptive Session</span>
                                                 <ArrowRight className="h-4 w-4" />
                                             </>
                                         )}
@@ -760,7 +778,7 @@ export default function MockInterviewsPage() {
                                 </h3>
                                 <p className="mt-1 text-xs text-[#64748B]">
                                     {sessions.length === 0
-                                        ? "Choose a category above and start your first 10-question mock interview."
+                                        ? "Choose a category above and start your first adaptive mock interview."
                                         : "No interviews matched your current filter criteria."}
                                 </p>
                             </div>
