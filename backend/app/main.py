@@ -1,5 +1,7 @@
+
 import os
 from dotenv import load_dotenv
+
 load_dotenv()
 
 from fastapi import FastAPI
@@ -24,51 +26,107 @@ from app.api.snippets import router as snippets_router
 # Automatically create all database tables on server startup
 Base.metadata.create_all(bind=engine)
 
+
 def _ensure_database_columns():
     from sqlalchemy import inspect, text
-    with engine.connect() as conn:
-        try:
-            session_columns = {column["name"] for column in inspect(engine).get_columns("interview_sessions")}
-            if "question_limit" not in session_columns:
-                conn.execute(text("ALTER TABLE interview_sessions ADD COLUMN question_limit INTEGER NOT NULL DEFAULT 10"))
 
-            feedback_columns = {column["name"] for column in inspect(engine).get_columns("feedbacks")}
-            if "relevance_score" not in feedback_columns:
-                conn.execute(text("ALTER TABLE feedbacks ADD COLUMN relevance_score FLOAT"))
-            conn.commit()
+    try:
+        with engine.begin() as conn:
+            inspector = inspect(conn)
 
             # interview_sessions
-            res = conn.execute(text("PRAGMA table_info(interview_sessions)")).fetchall()
-            if res:
-                cols = {row[1] for row in res}
-                if "selected_project" not in cols:
-                    conn.execute(text("ALTER TABLE interview_sessions ADD COLUMN selected_project VARCHAR(255)"))
-                if "final_report" not in cols:
-                    conn.execute(text("ALTER TABLE interview_sessions ADD COLUMN final_report JSON"))
+            session_columns = {
+                column["name"]
+                for column in inspector.get_columns("interview_sessions")
+            }
+
+            if "question_limit" not in session_columns:
+                conn.execute(text(
+                    "ALTER TABLE interview_sessions "
+                    "ADD COLUMN question_limit INTEGER NOT NULL DEFAULT 10"
+                ))
+
+            if "selected_project" not in session_columns:
+                conn.execute(text(
+                    "ALTER TABLE interview_sessions "
+                    "ADD COLUMN selected_project VARCHAR(255)"
+                ))
+
+            if "final_report" not in session_columns:
+                conn.execute(text(
+                    "ALTER TABLE interview_sessions "
+                    "ADD COLUMN final_report JSON"
+                ))
+
+            # feedbacks
+            feedback_columns = {
+                column["name"]
+                for column in inspector.get_columns("feedbacks")
+            }
+
+            if "relevance_score" not in feedback_columns:
+                conn.execute(text(
+                    "ALTER TABLE feedbacks "
+                    "ADD COLUMN relevance_score FLOAT"
+                ))
 
             # questions
-            q_res = conn.execute(text("PRAGMA table_info(questions)")).fetchall()
-            if q_res:
-                q_cols = {row[1] for row in q_res}
-                if "model_answer" not in q_cols:
-                    conn.execute(text("ALTER TABLE questions ADD COLUMN model_answer TEXT"))
-                if "explanation" not in q_cols:
-                    conn.execute(text("ALTER TABLE questions ADD COLUMN explanation TEXT"))
+            question_columns = {
+                column["name"]
+                for column in inspector.get_columns("questions")
+            }
+
+            if "model_answer" not in question_columns:
+                conn.execute(text(
+                    "ALTER TABLE questions "
+                    "ADD COLUMN model_answer TEXT"
+                ))
+
+            if "explanation" not in question_columns:
+                conn.execute(text(
+                    "ALTER TABLE questions "
+                    "ADD COLUMN explanation TEXT"
+                ))
 
             # question_bank_items
-            qb_res = conn.execute(text("PRAGMA table_info(question_bank_items)")).fetchall()
-            if qb_res:
-                qb_cols = {row[1] for row in qb_res}
-                if "correct_answer" not in qb_cols:
-                    conn.execute(text("ALTER TABLE question_bank_items ADD COLUMN correct_answer TEXT"))
-                if "explanation" not in qb_cols:
-                    conn.execute(text("ALTER TABLE question_bank_items ADD COLUMN explanation TEXT"))
-                conn.execute(text("UPDATE question_bank_items SET correct_answer = answer_explanation WHERE (correct_answer IS NULL OR correct_answer = '') AND answer_explanation IS NOT NULL"))
-                conn.execute(text("UPDATE question_bank_items SET explanation = answer_explanation WHERE (explanation IS NULL OR explanation = '') AND answer_explanation IS NOT NULL"))
+            qb_columns = {
+                column["name"]
+                for column in inspector.get_columns("question_bank_items")
+            }
 
-            conn.commit()
-        except Exception as exc:
-            print("DB Schema Migration Warning:", exc)
+            if "correct_answer" not in qb_columns:
+                conn.execute(text(
+                    "ALTER TABLE question_bank_items "
+                    "ADD COLUMN correct_answer TEXT"
+                ))
+
+            if "explanation" not in qb_columns:
+                conn.execute(text(
+                    "ALTER TABLE question_bank_items "
+                    "ADD COLUMN explanation TEXT"
+                ))
+
+            # Migrate existing answer explanations
+            if "answer_explanation" in qb_columns:
+                conn.execute(text(
+                    "UPDATE question_bank_items "
+                    "SET correct_answer = answer_explanation "
+                    "WHERE (correct_answer IS NULL OR correct_answer = '') "
+                    "AND answer_explanation IS NOT NULL"
+                ))
+
+                conn.execute(text(
+                    "UPDATE question_bank_items "
+                    "SET explanation = answer_explanation "
+                    "WHERE (explanation IS NULL OR explanation = '') "
+                    "AND answer_explanation IS NOT NULL"
+                ))
+
+        print("DB Schema Migration: Completed successfully")
+
+    except Exception as exc:
+        print("DB Schema Migration Warning:", exc)
+
 
 _ensure_database_columns()
 
@@ -99,6 +157,7 @@ origins = [
 ]
 
 env_frontend = os.getenv("FRONTEND_URL", "").strip()
+
 if env_frontend and env_frontend not in origins:
     origins.append(env_frontend)
 
@@ -125,7 +184,6 @@ app.include_router(snippets_router)
 app.include_router(explore_router)
 app.include_router(question_bank_router)
 app.include_router(progress_router)
-
 
 
 # ============================================================
