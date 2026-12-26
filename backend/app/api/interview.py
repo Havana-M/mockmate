@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AuthenticationError, RateLimitError
@@ -628,6 +629,7 @@ def finish_interview_session(
     session.status = "completed"
     session.overall_score = report["overall_score"]
     session.final_report = report
+    session.completed_at = datetime.now(timezone.utc)
 
     db.commit()
     db.refresh(session)
@@ -706,6 +708,7 @@ def get_session_report(
         if evaluated_list:
             session.overall_score = report["overall_score"]
             session.status = "completed"
+            session.completed_at = datetime.now(timezone.utc)
         db.commit()
 
     questions_data = []

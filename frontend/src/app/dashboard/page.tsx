@@ -48,6 +48,12 @@ interface ProgressSummary {
         label: string;
         score: number | null;
     }[];
+    performance_trend: {
+        date: string;
+        label: string;
+        score: number;
+        session_id: number;
+    }[];
 }
 
 export default function DashboardPage() {
@@ -95,11 +101,12 @@ export default function DashboardPage() {
             setCompletedSessions(progress.interviews ?? 0);
             setTechnicalQuestions(progress.questions ?? 0);
             setChartData(
-                (progress.weekly_scores ?? [])
-                    .filter((point) => point.score !== null)
+                (progress.performance_trend ?? [])
+                    .slice()
+                    .sort((a, b) => a.date.localeCompare(b.date))
                     .map((point) => ({
                         session: point.label,
-                        score: point.score as number,
+                        score: point.score,
                     }))
             );
         } catch (err) {
@@ -731,7 +738,7 @@ export default function DashboardPage() {
                                     </div>
 
                                     <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-500">
-                                        {chartData.length > 0 ? "Last 4 weeks" : "No results yet"}
+                                        {chartData.length > 0 ? "Individual interviews" : "No results yet"}
                                     </span>
                                 </div>
 

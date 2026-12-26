@@ -58,6 +58,18 @@ def _ensure_database_columns():
                     "ADD COLUMN final_report JSON"
                 ))
 
+            if "completed_at" not in session_columns:
+                conn.execute(text(
+                    "ALTER TABLE interview_sessions "
+                    "ADD COLUMN completed_at TIMESTAMP"
+                ))
+
+            conn.execute(text(
+                "UPDATE interview_sessions "
+                "SET completed_at = created_at "
+                "WHERE status = 'completed' AND completed_at IS NULL"
+            ))
+
             # feedbacks
             feedback_columns = {
                 column["name"]

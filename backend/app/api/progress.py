@@ -1,5 +1,5 @@
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, List
 
 from fastapi import APIRouter, Depends
@@ -62,7 +62,7 @@ def progress_summary(
     ]
 
     # Weekly completed-session scores for the most recent four calendar weeks.
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     weekly_scores = []
     for week_index in range(3, -1, -1):
         start = now - timedelta(days=(week_index + 1) * 7)
@@ -70,12 +70,47 @@ def progress_summary(
         values = [
             float(session.overall_score)
             for session in completed_sessions
-            if getattr(session, "created_at", None) and start <= session.created_at < end and session.overall_score is not None
+            if getattr(session, "created_at", None)
+            and (
+                session.created_at.replace(tzinfo=timezone.utc)
+                if session.created_at.tzinfo is None
+                else session.created_at.astimezone(timezone.utc)
+            ) >= start
+            and (
+                session.created_at.replace(tzinfo=timezone.utc)
+                if session.created_at.tzinfo is None
+                else session.created_at.astimezone(timezone.utc)
+            ) < end
+            and session.overall_score is not None
         ]
         weekly_scores.append({
             "label": start.strftime("%d %b"),
             "score": round(sum(values) / len(values), 2) if values else None,
         })
+
+    def utc_completed_at(session: Any):
+        value = getattr(session, "completed_at", None) or getattr(session, "created_at", None)
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+    performance_trend = [
+        {
+            "date": completed_at.strftime("%Y-%m-%d"),
+            "label": completed_at.strftime("%d %b"),
+            "score": float(session.overall_score),
+            "session_id": session.id,
+            "_sort": completed_at,
+        }
+        for session in completed_sessions
+        if (completed_at := utc_completed_at(session)) is not None
+        and session.overall_score is not None
+    ]
+    performance_trend.sort(key=lambda item: (item["_sort"], item["session_id"]))
+    for item in performance_trend:
+        item.pop("_sort")
 
     # Category breakdown for the 4 categories
     category_counts = defaultdict(int)
@@ -117,7 +152,15 @@ def progress_summary(
     ]
 
     # Streak is based on distinct UTC calendar days with completed interviews.
-    active_days = {s.created_at.date() for s in completed_sessions if getattr(s, "created_at", None)}
+    active_days = {
+        (
+            s.created_at.replace(tzinfo=timezone.utc)
+            if s.created_at.tzinfo is None
+            else s.created_at.astimezone(timezone.utc)
+        ).date()
+        for s in completed_sessions
+        if getattr(s, "created_at", None)
+    }
     streak = 0
     cursor = now.date()
     while cursor in active_days:
@@ -130,6 +173,7 @@ def progress_summary(
         "questions": question_count,
         "practice_streak": streak,
         "weekly_scores": weekly_scores,
+        "performance_trend": performance_trend,
         "skill_progress": skill_progress,
         "category_stats": category_stats,
         "recent_activity": recent_activity,

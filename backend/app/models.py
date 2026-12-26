@@ -71,6 +71,7 @@ class InterviewSession(Base):
     selected_project = Column(String(255), nullable=True)
     final_report = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=utc_now)
+    completed_at = Column(DateTime, nullable=True)
 
     user = relationship(
         "User",
