@@ -3,11 +3,12 @@ from datetime import datetime, timedelta
 from typing import Any, List
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.auth import get_current_user
 from app.db.database import get_db
-from ..models import Feedback, InterviewSession, Question, User
+from ..models import Feedback, InterviewSession, User
 
 router = APIRouter(prefix="/api/progress", tags=["Progress"])
 
@@ -23,22 +24,29 @@ def progress_summary(
         .order_by(InterviewSession.created_at.asc())
         .all()
     )
-    session_ids = [session.id for session in sessions]
+    completed_sessions = [s for s in sessions if s.status == "completed"]
+    completed_session_ids = [s.id for s in completed_sessions]
     feedbacks: List[Any] = (
         db.query(Feedback)
-        .filter(Feedback.session_id.in_(session_ids))
+        .filter(Feedback.session_id.in_(completed_session_ids))
         .all()
-        if session_ids
+        if completed_session_ids
         else []
     )
-
-    completed_sessions = [s for s in sessions if s.status == "completed"]
     scores = [float(s.overall_score) for s in completed_sessions if s.overall_score is not None]
     average_score = round(sum(scores) / len(scores), 2) if scores else None
 
     question_count = 0
-    if session_ids:
-        question_count = db.query(Question).filter(Question.session_id.in_(session_ids)).count()
+    if completed_session_ids:
+        question_count = (
+            db.query(func.count(func.distinct(Feedback.question_id)))
+            .filter(
+                Feedback.session_id.in_(completed_session_ids),
+                Feedback.question_id.isnot(None),
+            )
+            .scalar()
+            or 0
+        )
 
     # Aggregate the three dimensions from real feedback records.
     skill_totals = defaultdict(list)

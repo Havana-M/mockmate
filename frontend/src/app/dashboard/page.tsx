@@ -40,6 +40,16 @@ interface ChartPoint {
     score: number;
 }
 
+interface ProgressSummary {
+    overall_score: number | null;
+    interviews: number;
+    questions: number;
+    weekly_scores: {
+        label: string;
+        score: number | null;
+    }[];
+}
+
 export default function DashboardPage() {
     const router = useRouter();
 
@@ -56,31 +66,50 @@ export default function DashboardPage() {
     const [userName, setUserName] = useState("Candidate");
     const [error, setError] = useState<string | null>(null);
 
-    const [averageScore] = useState(0);
-    const [completedSessions] = useState(0);
-    const [technicalQuestions] = useState(0);
+    const [averageScore, setAverageScore] = useState(0);
+    const [completedSessions, setCompletedSessions] = useState(0);
+    const [technicalQuestions, setTechnicalQuestions] = useState(0);
+    const [chartData, setChartData] = useState<ChartPoint[]>([]);
 
-    const chartData: ChartPoint[] = [];
+    const loadProgress = async () => {
+        try {
+            const token = localStorage.getItem("mockmate_token");
+            if (!token) return;
 
-    useEffect(() => {
-        const userStr = localStorage.getItem("mockmate_user");
+            const response = await fetch(
+                `${API_BASE_URL}/api/progress/summary`,
+                {
+                    headers: {
+                        Authorization: `Bearer ${token}`,
+                    },
+                }
+            );
+            const data = await response.json();
 
-        if (userStr) {
-            try {
-                const user = JSON.parse(userStr);
-
-                setUserName(
-                    user.full_name ||
-                    user.email ||
-                    "Candidate"
-                );
-            } catch {
-                setUserName("Candidate");
+            if (!response.ok) {
+                throw new Error(data.detail || "Failed to load progress");
             }
-        }
 
-        loadResumes();
-    }, []);
+            const progress = data as ProgressSummary;
+            setAverageScore(progress.overall_score ?? 0);
+            setCompletedSessions(progress.interviews ?? 0);
+            setTechnicalQuestions(progress.questions ?? 0);
+            setChartData(
+                (progress.weekly_scores ?? [])
+                    .filter((point) => point.score !== null)
+                    .map((point) => ({
+                        session: point.label,
+                        score: point.score as number,
+                    }))
+            );
+        } catch (err) {
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : "Failed to load your progress"
+            );
+        }
+    };
 
     const loadResumes = async () => {
         try {
@@ -132,6 +161,31 @@ export default function DashboardPage() {
             setLoadingResumes(false);
         }
     };
+
+    useEffect(() => {
+        const userStr = localStorage.getItem("mockmate_user");
+
+        if (userStr) {
+            try {
+                const user = JSON.parse(userStr);
+                queueMicrotask(() =>
+                    setUserName(
+                        user.full_name ||
+                        user.email ||
+                        "Candidate"
+                    )
+                );
+            } catch {
+                queueMicrotask(() => setUserName("Candidate"));
+            }
+        }
+
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        void loadResumes();
+        void loadProgress();
+        // Loaders are defined once in this component and read only local state/token storage.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     const handleStartSession = async () => {
         setError(null);
@@ -677,7 +731,7 @@ export default function DashboardPage() {
                                     </div>
 
                                     <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-500">
-                                        No results yet
+                                        {chartData.length > 0 ? "Last 4 weeks" : "No results yet"}
                                     </span>
                                 </div>
 
