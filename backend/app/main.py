@@ -173,6 +173,11 @@ env_frontend = os.getenv("FRONTEND_URL", "").strip()
 if env_frontend and env_frontend not in origins:
     origins.append(env_frontend)
 
+for configured_origin in os.getenv("CORS_ORIGINS", "").split(","):
+    configured_origin = configured_origin.strip().rstrip("/")
+    if configured_origin and configured_origin not in origins:
+        origins.append(configured_origin)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins if origins else ["*"],

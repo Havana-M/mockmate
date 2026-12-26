@@ -20,7 +20,7 @@ from sqlalchemy import or_
 from app.api.auth import get_current_user
 from app.core.security import decode_access_token
 from app.db.database import get_db
-from ..models import CodeSnippet, CodeSubmission, DSAQuestion, Resume, User, UserCodingPreference
+from ..models import CodeSnippet, DSAQuestion, Resume, User, UserCodingPreference
 from .dsa_library import (
     DEFAULT_TOPICS,
     DIFFICULTY_GUIDELINES,
@@ -586,6 +586,50 @@ def _execute_python_code(code: str, stdin_data: str = "") -> Dict[str, Any]:
                 pass
 
 
+def _execute_javascript_code(code: str, stdin_data: str = "") -> Dict[str, Any]:
+    suffix = ".mjs"
+    with tempfile.NamedTemporaryFile(suffix=suffix, mode="w", delete=False) as temp:
+        temp.write(code)
+        temp_path = temp.name
+
+    start_time = time.perf_counter()
+    try:
+        process = subprocess.run(
+            ["node", temp_path],
+            input=stdin_data,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        runtime_ms = round((time.perf_counter() - start_time) * 1000, 1)
+        return {
+            "status": "success" if process.returncode == 0 else "error",
+            "output": process.stdout if process.returncode == 0 else (process.stderr or process.stdout or "Execution error"),
+            "exit_code": process.returncode,
+            "runtime_ms": runtime_ms,
+        }
+    except FileNotFoundError:
+        return {
+            "status": "error",
+            "output": "Node.js was not found on the server.",
+            "exit_code": -1,
+            "runtime_ms": 0.0,
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            "status": "error",
+            "output": "Time Limit Exceeded: Execution timed out (5s limit exceeded).",
+            "exit_code": -1,
+            "runtime_ms": 5000.0,
+        }
+    finally:
+        if os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except Exception:
+                pass
+
+
 @router.post("/run")
 def run_code(
     payload: RunCodeRequest,
@@ -618,40 +662,20 @@ def run_code(
 
     # For JavaScript local execution:
     if lang == "javascript":
-        start_time = time.perf_counter()
-        try:
-            process = subprocess.run(
-                ["node", "--input-type=module"],
-                input=payload.code,
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            runtime_ms = round((time.perf_counter() - start_time) * 1000, 1)
-            output = process.stdout if process.returncode == 0 else (process.stderr or process.stdout or "Error")
-            actual = output.strip()
-            passed = None
-            if payload.expected_output is not None and expected != "":
-                passed = _compare_outputs(actual, expected) if process.returncode == 0 else False
-
-            return {
-                "status": "success" if process.returncode == 0 else "error",
-                "output": output,
-                "actual": actual,
-                "expected": expected,
-                "passed": passed,
-                "runtime_ms": runtime_ms,
-                "exit_code": process.returncode,
-            }
-        except FileNotFoundError:
-            pass
-        except subprocess.TimeoutExpired:
-            return {
-                "status": "error",
-                "output": "Time Limit Exceeded (5s limit).",
-                "exit_code": -1,
-                "runtime_ms": 5000.0,
-            }
+        res = _execute_javascript_code(payload.code, stdin_data)
+        actual = (res.get("output") or "").strip()
+        passed = None
+        if payload.expected_output is not None and expected != "":
+            passed = _compare_outputs(actual, expected) if res.get("status") == "success" else False
+        return {
+            "status": res["status"],
+            "output": res["output"],
+            "actual": actual,
+            "expected": expected,
+            "passed": passed,
+            "runtime_ms": res.get("runtime_ms", 0.0),
+            "exit_code": res["exit_code"],
+        }
 
     lang_label = payload.language.upper()
     return {
@@ -684,8 +708,10 @@ def submit_dsa_solution(
 
     if lang == "python":
         run_res = _execute_python_code(payload.code, sample_input)
+    elif lang == "javascript":
+        run_res = _execute_javascript_code(payload.code, sample_input)
     else:
-        run_res = {"status": "success", "output": f"({payload.language.upper()} submitted — switch to Python for local subprocess evaluation)", "exit_code": 0, "runtime_ms": 0.0}
+        run_res = {"status": "error", "output": f"{payload.language.upper()} execution requires a compiler available on the server. Please select Python or JavaScript.", "exit_code": -1, "runtime_ms": 0.0}
 
     passed = run_res["status"] == "success"
 
@@ -694,13 +720,17 @@ def submit_dsa_solution(
     all_tests_passed = True
     total_runtime_ms = run_res.get("runtime_ms", 0.0)
 
-    if question and getattr(question, "test_cases", None) and lang == "python":
+    if question and getattr(question, "test_cases", None) and lang in {"python", "javascript"}:
         test_cases = question.test_cases or []
         for tc in test_cases:
             tc_input = str(tc.get("input", ""))
             expected = str(tc.get("expected", "")).strip()
 
-            tc_res = _execute_python_code(payload.code, tc_input)
+            tc_res = (
+                _execute_python_code(payload.code, tc_input)
+                if lang == "python"
+                else _execute_javascript_code(payload.code, tc_input)
+            )
             actual = (tc_res.get("output") or "").strip()
             tc_passed = tc_res["status"] == "success" and _compare_outputs(actual, expected)
 
@@ -786,17 +816,10 @@ Keep it direct, professional, and formatted in clear sections."""
             "Configure OPENAI_API_KEY in backend/.env to enable automated AI code reviews."
         )
 
-    # 4. Persist code submission
-    sub = CodeSubmission(
-        question_id=question.id if question else None,
-        source_code=payload.code,
-        language=payload.language,
-        execution_status="passed" if overall_passed else "failed",
-        ai_feedback=ai_feedback,
-    )
-    db.add(sub)
+    # DSA submissions use DSAQuestion records; CodeSubmission is for
+    # interview questions and cannot safely reference those IDs.
 
-    # 5. Save as reusable code snippet in DB
+    # 4. Save as reusable code snippet in DB
     snippet_id: Optional[int] = None
     if payload.save_to_snippets and current_user:
         title = payload.title or (question.title if question else "DSA Solution")

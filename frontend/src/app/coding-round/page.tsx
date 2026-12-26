@@ -404,7 +404,9 @@ export default function CodingRoundPage() {
         } catch (err) {
             setRunResult({
                 status: "error",
-                output: err instanceof Error ? err.message : "Execution failed",
+                output: err instanceof TypeError
+                    ? `Could not reach the MockMate API at ${API_BASE_URL}. Check NEXT_PUBLIC_API_URL, backend availability, and CORS configuration.`
+                    : err instanceof Error ? err.message : "Execution failed",
                 passed: false,
             });
         } finally {
@@ -454,7 +456,11 @@ export default function CodingRoundPage() {
                 setTimeout(() => setSaveSnippetSuccess(false), 4000);
             }
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Submission error");
+            setError(
+                err instanceof TypeError
+                    ? `Could not reach the MockMate API at ${API_BASE_URL}. Check NEXT_PUBLIC_API_URL, backend availability, and CORS configuration.`
+                    : err instanceof Error ? err.message : "Submission error"
+            );
         } finally {
             setIsSubmitting(false);
         }
